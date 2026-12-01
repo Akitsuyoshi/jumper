@@ -219,6 +219,8 @@ def main() -> None:
         help="stop after this many control steps. Runs until the window is closed "
         "(or forever, when headless) if not given",
     )
+    r.add_argument("--teleop", action="store_true",
+                   help="open a local browser control panel for a supported velocity-command task")
     r.add_argument("--checkpoint-command-ranges", action="store_true",
                    help="sample only the checkpoint's saved velocity curriculum rung; "
                    "refuses missing or unsupported command provenance")
@@ -373,6 +375,10 @@ def _validate_video_args(parser, args) -> None:
 
 
 def _validate_command_args(parser, args) -> None:
+    if args.teleop and (args.app is not None or args.agent != "trained"):
+        parser.error("--teleop requires a trained PPO checkpoint and cannot be used with --app")
+    if args.teleop and (args.command is not None or args.command_script is not None):
+        parser.error("--teleop cannot be combined with --command or --command-script")
     requested = args.checkpoint_command_ranges or args.command is not None or args.evaluation_out
     if requested and (args.app is not None or args.agent != "trained"):
         parser.error("fixed commands and checkpoint command ranges require a trained checkpoint")
@@ -469,6 +475,7 @@ def _run(spec, res, asset: Path | None, args) -> None:
     monitor = None
     video = None
     policy = None
+    teleop_panel = None
     try:
         wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
@@ -527,6 +534,19 @@ def _run(spec, res, asset: Path | None, args) -> None:
                 print("[measure] this scene has no entity with joints; nothing to measure")
 
         with maybe_viewer(env, args) as viewer:
+            if args.teleop:
+                if viewer is None:
+                    raise SystemExit("[teleop] a live viewer is required; remove --headless")
+                from mjrl.viewer.teleop import TeleopPanel
+                from tasks.jumper.common.mdp.operator import Operator
+
+                operator = Operator.of_env(env)
+                if operator is None:
+                    raise SystemExit(
+                        f"[teleop] task {spec.id!r} has no connected Operator velocity command"
+                    )
+                teleop_panel = TeleopPanel(operator)
+                teleop_panel.start()
             if args.video is not None:
                 from mjrl.viewer.video import ReplayVideo
 
@@ -590,6 +610,8 @@ def _run(spec, res, asset: Path | None, args) -> None:
                 }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
                 print(f"[mjrl] replay settings {args.replay_info_out.resolve()}")
     finally:
+        if teleop_panel is not None:
+            teleop_panel.close()
         # Before `env.close()`: the monitor holds no simulation state, but it
         # prints where it wrote things, and a line printed after the environment
         # tears down lands under mjlab's own shutdown output.

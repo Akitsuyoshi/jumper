@@ -345,6 +345,7 @@ class Operator:
         self._source = "keyboard"
         self._held: frozenset[str] = frozenset()
         self._pad_values = dict.fromkeys(_STICK_FIELD, 0.0)
+        self._gui_values: dict[str, float] = {}
         #: The pad's d-pad as of its last frame, `(hat_x, hat_y)` as
         #: `controller.GamepadState` reports it: evdev's signs, so up is -1.
         self._hat = (0, 0)
@@ -434,6 +435,36 @@ class Operator:
         name = _GLFW.get(keycode)
         if name is not None:
             self.key(name, down)
+
+    def gui_axes(self, values: Mapping[str, float]) -> None:
+        """Take over from a local GUI using normalized command-axis values.
+
+        The GUI sends Python floats only; command tensors remain owned by the
+        simulation thread. A zero-valued mapping keeps GUI control active and
+        commands the neutral velocity rather than returning to the sampler.
+        """
+        expected = {a.name for c in self.controls.commands for a in c.axes}
+        if set(values) != expected:
+            raise ValueError(
+                f"GUI axes must be {sorted(expected)}, got {sorted(values)}"
+            )
+        cleaned = {name: float(value) for name, value in values.items()}
+        if not all(math.isfinite(v) and -1.0 <= v <= 1.0 for v in cleaned.values()):
+            raise ValueError("GUI axis values must be finite and within [-1, 1]")
+        with self._lock:
+            if self._source != "gui":
+                self._keyboard.drop()
+                self._source = "gui"
+            self._gui_values = cleaned
+            self._active = True
+
+    def gui_release(self) -> None:
+        """Hand control back to the task's sampled command."""
+        with self._lock:
+            self._release("gui")
+            self._source = "keyboard"
+            self._gui_values = {a.name: 0.0
+                                for c in self.controls.commands for a in c.axes}
 
     def key(self, name: str, down: bool) -> bool:
         """A key, by the dictionary's name, going down or coming up now, on the
@@ -627,6 +658,8 @@ class Operator:
         """Each axis's deflection, -1..1, from the device driving."""
         if self._source == "pad":
             return deflections(self._pad_values, self._shifted, self.controls)
+        if self._source == "gui":
+            return dict(self._gui_values)
         return {axis: self._keyboard.deflection(k, now)
                 for axis, k in self.controls.key_axes.items()}
 
