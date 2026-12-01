@@ -71,7 +71,7 @@ def main():
                'loss':float(np.mean(losses)) if losses else 0.}
           metrics.append(row); episodes_done+=1
           print(' '.join(f'{k}={v:.4f}' if isinstance(v,float) else f'{k}={v}' for k,v in row.items()),flush=True)
-          episode_reward[lane]=0.; episode_decisions[lane]=0; episode_success[lane]=False
+          episode_reward[lane]=0.; episode_success[lane]=False
           a.out.mkdir(parents=True,exist_ok=True)
           with (a.out/'metrics.csv').open('w',newline='') as f:
             writer=csv.DictWriter(f,fieldnames=row.keys()); writer.writeheader(); writer.writerows(metrics)
