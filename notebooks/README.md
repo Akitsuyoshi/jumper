@@ -8,6 +8,9 @@ download the results. Your computer only needs a browser.
 
 ## Start here
 
+For hierarchical navigation with the new Double-DQN controller, open [the navigation Colab notebook](jumper_navigation_colab.ipynb). Push the implementation to your GitHub branch, set that repository and branch in the notebook, select a GPU runtime, and upload the pretrained PPO checkpoint when prompted.
+
+
 Save a notebook copy and select a GPU runtime. Choose one route:
 
 - **New training:** choose task, environment count and iterations → setup and GPU checks → train → curves, replay, export and backup.
