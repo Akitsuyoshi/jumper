@@ -101,10 +101,10 @@ class NavigationEnv:
         done = sim_done | reached | timeout
         reward = (
             2.0 * (start_distance - distance)
-            + 0.1 * torch.cos(relative_heading)
+            + 0.2 * torch.cos(relative_heading)
             - 0.01 * used
             + 10.0 * reached.float()
-            - 5.0 * fell.float()
+            - 10.0 * fell.float()
         )
 
         # Explicit partial resets preserve each lane's terminal state/reward and
