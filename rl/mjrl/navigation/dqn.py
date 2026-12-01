@@ -39,9 +39,19 @@ class DoubleDQN:
         self.device=torch.device(device); self.online=QNetwork(obs_dim,n_actions).to(self.device)
         self.target=QNetwork(obs_dim,n_actions).to(self.device); self.target.load_state_dict(self.online.state_dict()); self.target.eval()
         self.optimizer=torch.optim.Adam(self.online.parameters(),lr=lr); self.gamma=gamma; self.target_update=target_update; self.updates=0
-    def act(self,obs,epsilon):
-        if random.random()<epsilon: return random.randrange(self.online.net[-1].out_features)
-        with torch.no_grad(): return int(self.online(obs.to(self.device).unsqueeze(0)).argmax(1).item())
+    def act(self, obs, epsilon):
+        """Choose independent epsilon-greedy actions for a batch of lanes."""
+        obs = obs.to(self.device)
+        if obs.ndim == 1:
+            obs = obs.unsqueeze(0)
+        with torch.no_grad():
+            actions = self.online(obs).argmax(dim=1)
+        explore = torch.rand(len(obs), device=self.device) < epsilon
+        random_actions = torch.randint(
+            self.online.net[-1].out_features, (len(obs),), device=self.device
+        )
+        return torch.where(explore, random_actions, actions)
+
     def learn(self,batch):
         obs,actions,rewards,next_obs,dones,discounts=batch; q=self.online(obs).gather(1,actions[:,None]).squeeze(1)
         with torch.no_grad():

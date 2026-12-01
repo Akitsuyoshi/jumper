@@ -21,16 +21,15 @@ def main():
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--epsilon-start',type=float,default=1.)
     p.add_argument('--epsilon-end',type=float,default=.05); p.add_argument('--epsilon-decay-steps',type=int,default=50000)
     p.add_argument('--max-steps',type=int,default=400); p.add_argument('--save-every',type=int,default=25)
+    p.add_argument('--log-every-steps',type=int,default=100,help='print progress every N low-level PPO control steps')
     p.add_argument('--out',type=Path,default=Path('logs/navigation')); p.add_argument('--seed',type=int,default=1)
     a=p.parse_args()
-    if a.num_envs != 1:
-        p.error('--num-envs currently must be 1: the navigation collector is single-environment; larger batches would discard transitions')
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     res=resolve('auto','auto',a.num_envs,training=True); use_backend(res)
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
     from mjlab.rl.runner import MjlabOnPolicyRunner
-    cfg=tasks.load_env_cfg('jumper.tripod',play=True); cfg.scene.num_envs=a.num_envs; cfg.episode_length_s=1e9
+    cfg=tasks.load_env_cfg('jumper.tripod',play=True); cfg.scene.num_envs=a.num_envs; cfg.episode_length_s=1e9; cfg.auto_reset=False
     agent=tasks.load_agent_cfg('jumper.tripod'); env=ManagerBasedRlEnv(cfg=cfg,device=res.device)
     wrapped=RslRlVecEnvWrapper(env,clip_actions=agent.clip_actions)
     runner_cls=tasks.load_runner_cls('jumper.tripod') or MjlabOnPolicyRunner
@@ -41,21 +40,49 @@ def main():
     nav=NavigationEnv(wrapped,policy,a.action_repeat,max_steps=a.max_steps)
     dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma); replay=ReplayBuffer(a.replay_size)
     if a.resume: dqn.load(a.resume)
-    config=vars(a).copy(); config['ppo_checkpoint']=str(a.ppo_checkpoint); metrics=[]; step=0
+    config=vars(a).copy(); config['ppo_checkpoint']=str(a.ppo_checkpoint)
+    config['observation_dim']=8; config['action_count']=7
+    metrics=[]; control_steps=0; episodes_done=0; last_log_step=0
+    episode_reward=torch.zeros(nav.n,device=nav.device)
+    episode_success=torch.zeros(nav.n,device=nav.device,dtype=torch.bool)
+    losses=[]; obs=nav.reset()
     try:
-      for ep in range(1,a.episodes+1):
-        obs=nav.reset()[0]; total=0.; dists=[]; won=[]; losses=[]; done=False
-        while not done:
-          eps=max(a.epsilon_end,a.epsilon_start-(a.epsilon_start-a.epsilon_end)*step/a.epsilon_decay_steps)
-          act=dqn.act(obs,eps); nxt,reward,dones,info=nav.step(act); done=bool(dones[0])
-          replay.add(obs.cpu(),act,float(reward[0]),nxt[0].cpu(),done,dqn.gamma**info['steps'])
-          obs=nxt[0]; total+=float(reward[0]); dists.append(float(info['distance'][0])); won.append(bool(info['success'][0])); step+=info['steps']
-          if len(replay)>=max(a.warmup,a.batch_size): losses.append(dqn.learn(replay.sample(a.batch_size,dqn.device)))
-        row={'episode':ep,'episode_reward':total,'success':int(any(won)),'distance_to_target':dists[-1],'epsilon':eps,'loss':float(np.mean(losses)) if losses else 0.}
-        metrics.append(row); print(' '.join(f'{k}={v:.4f}' if isinstance(v,float) else f'{k}={v}' for k,v in row.items()))
-        a.out.mkdir(parents=True,exist_ok=True)
-        with (a.out/'metrics.csv').open('w',newline='') as f:
-          writer=csv.DictWriter(f,fieldnames=row.keys()); writer.writeheader(); writer.writerows(metrics)
-        if ep%a.save_every==0 or ep==a.episodes: dqn.save(a.out/f'dqn_episode_{ep}.pt',config)
+      while episodes_done<a.episodes:
+        eps=max(a.epsilon_end,a.epsilon_start-(a.epsilon_start-a.epsilon_end)*control_steps/a.epsilon_decay_steps)
+        actions=dqn.act(obs,eps)
+        next_obs,rewards,dones,info=nav.step(actions)
+        for lane in range(nav.n):
+          replay.add(obs[lane].cpu(),int(actions[lane]),float(rewards[lane]),
+                     next_obs[lane].cpu(),bool(dones[lane]),dqn.gamma**info['steps'])
+        episode_reward+=rewards
+        episode_success|=info['success']
+        control_steps+=info['steps']*nav.n
+        if len(replay)>=max(a.warmup,a.batch_size):
+          losses.append(dqn.learn(replay.sample(a.batch_size,dqn.device)))
+        done_ids=dones.nonzero(as_tuple=False).squeeze(-1)
+        for lane in done_ids.tolist():
+          if episodes_done>=a.episodes:
+            break
+          row={'episode':episodes_done+1,
+               'episode_reward':float(episode_reward[lane]),
+               'success':int(episode_success[lane]),
+               'distance_to_target':float(info['distance'][lane]),
+               'epsilon':eps,
+               'loss':float(np.mean(losses)) if losses else 0.}
+          metrics.append(row); episodes_done+=1
+          print(' '.join(f'{k}={v:.4f}' if isinstance(v,float) else f'{k}={v}' for k,v in row.items()),flush=True)
+          episode_reward[lane]=0.; episode_decisions[lane]=0; episode_success[lane]=False
+          a.out.mkdir(parents=True,exist_ok=True)
+          with (a.out/'metrics.csv').open('w',newline='') as f:
+            writer=csv.DictWriter(f,fieldnames=row.keys()); writer.writeheader(); writer.writerows(metrics)
+          if episodes_done%a.save_every==0 or episodes_done==a.episodes:
+            dqn.save(a.out/f'dqn_episode_{episodes_done}.pt',config)
+        if control_steps-last_log_step>=a.log_every_steps:
+          mean_reward=float(episode_reward.mean())
+          mean_distance=float(info['distance'].mean())
+          current_loss=losses[-1] if losses else float('nan')
+          print(f'[navigation] completed_episodes={episodes_done}/{a.episodes} envs={nav.n} control_steps={control_steps} mean_partial_reward={mean_reward:.3f} mean_distance={mean_distance:.3f} epsilon={eps:.3f} replay={len(replay)} loss={current_loss:.5f}',flush=True)
+          last_log_step=control_steps
+        obs=next_obs
     finally: wrapped.close()
 if __name__=='__main__': main()

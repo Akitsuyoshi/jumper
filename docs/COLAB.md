@@ -4,7 +4,7 @@
 
 For the separate high-level navigation experiment, use [the navigation notebook](../notebooks/jumper_navigation_colab.ipynb). It clones a chosen repository revision, installs it in the Colab runtime, accepts the pretrained `jumper.tripod` PPO checkpoint, then calls `scripts/train_navigation.py` on the GPU. The PPO policy remains frozen; the output ZIP contains DQN checkpoints and `metrics.csv`.
 
-Push the implementation to your GitHub repository first and set `REPOSITORY_URL` / `SOURCE_REVISION` in the notebook to that repository and branch. Upload `model_99.pt` (or the desired compatible actor checkpoint) when prompted. Choose a GPU runtime. Start with `NUM_ENVS=1`; this navigator currently selects one high-level action for the vector batch, so increasing it does not currently provide independent DQN transitions.
+Push the implementation to your GitHub repository first and set `REPOSITORY_URL` / `SOURCE_REVISION` in the notebook to that repository and branch. Upload `model_99.pt` (or the desired compatible actor checkpoint) when prompted. Choose a GPU runtime. Set NUM_ENVS to the number of parallel simulation lanes (the notebook starts at 32). Each lane gets its own target, epsilon-greedy action, replay transition, episode reset and metrics. Reduce the count if the assigned GPU runs out of memory.
 
 This navigation notebook is separate from the PPO workflow above. DQN checkpoints can be resumed with the trainer's `--resume` option; PPO checkpoints are supplied with `--ppo-checkpoint`.
 
