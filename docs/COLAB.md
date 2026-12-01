@@ -1,5 +1,10 @@
 # Run Jumper in Google Colab
 
+## Kaggle GPU training
+
+If Colab cannot allocate a runtime, use [the Kaggle navigation notebook](../notebooks/jumper_navigation_kaggle.ipynb). In Kaggle, enable Internet and a GPU accelerator in Notebook settings, add the PPO checkpoint as an Input Dataset, and set its mounted /kaggle/input path plus your pushed repository URL and branch. The notebook runs the vectorized DQN trainer and writes checkpoints and metrics under /kaggle/working. Kaggle controls GPU allocation, so a session may still queue. Kaggle's notebook settings and runtime outputs are described in its [official notebook guide](https://www.kaggle.com/docs/notebooks).
+
+
 ## Hierarchical navigation with Double DQN
 
 For the separate high-level navigation experiment, use [the navigation notebook](../notebooks/jumper_navigation_colab.ipynb). It clones a chosen repository revision, installs it in the Colab runtime, accepts the pretrained `jumper.tripod` PPO checkpoint, then calls `scripts/train_navigation.py` on the GPU. The PPO policy remains frozen; the output ZIP contains DQN checkpoints and `metrics.csv`.

@@ -8,6 +8,9 @@ download the results. Your computer only needs a browser.
 
 ## Start here
 
+For Kaggle GPU training, use [the Kaggle navigation notebook](jumper_navigation_kaggle.ipynb). Add the PPO checkpoint as a Kaggle Dataset input, enable Internet and GPU, and point it at your pushed repository branch. Results go under /kaggle/working.
+
+
 For hierarchical navigation with the new Double-DQN controller, open [the navigation Colab notebook](jumper_navigation_colab.ipynb). Push the implementation to your GitHub branch, set that repository and branch in the notebook, select a GPU runtime, set the parallel environment count, and upload the pretrained PPO checkpoint when prompted.
 
 
