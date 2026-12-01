@@ -16,6 +16,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--ppo-checkpoint',required=True,type=Path); p.add_argument('--resume',type=Path); p.add_argument('--episodes',type=int,default=1000)
     p.add_argument('--num-envs',type=int,default=1); p.add_argument('--action-repeat',type=int,default=25)
+    p.add_argument('--backend',choices=('auto','warp','native'),default='auto')
+    p.add_argument('--device',default='auto',help='auto, cpu, cuda:0, etc.; Warp CUDA is required to simulate on GPU')
     p.add_argument('--batch-size',type=int,default=128); p.add_argument('--replay-size',type=int,default=100000)
     p.add_argument('--warmup',type=int,default=1000); p.add_argument('--gamma',type=float,default=.99)
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--epsilon-start',type=float,default=1.)
@@ -25,7 +27,11 @@ def main():
     p.add_argument('--out',type=Path,default=Path('logs/navigation')); p.add_argument('--seed',type=int,default=1)
     a=p.parse_args()
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
-    res=resolve('auto','auto',a.num_envs,training=True); use_backend(res)
+    res=resolve(a.backend,a.device,a.num_envs,training=True); print(res.banner(),flush=True); use_backend(res)
+    if res.device.startswith('cuda'):
+        print(f'[navigation] CUDA device: {torch.cuda.get_device_name(res.device)}',flush=True)
+    else:
+        print('[navigation] simulator device: CPU',flush=True)
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
     from mjlab.rl.runner import MjlabOnPolicyRunner
