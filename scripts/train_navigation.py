@@ -22,7 +22,10 @@ def main():
     p.add_argument('--epsilon-end',type=float,default=.05); p.add_argument('--epsilon-decay-steps',type=int,default=50000)
     p.add_argument('--max-steps',type=int,default=400); p.add_argument('--save-every',type=int,default=25)
     p.add_argument('--out',type=Path,default=Path('logs/navigation')); p.add_argument('--seed',type=int,default=1)
-    a=p.parse_args(); random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
+    a=p.parse_args()
+    if a.num_envs != 1:
+        p.error('--num-envs currently must be 1: the navigation collector is single-environment; larger batches would discard transitions')
+    random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     res=resolve('auto','auto',a.num_envs,training=True); use_backend(res)
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -34,7 +37,7 @@ def main():
     runner=runner_cls(wrapped,asdict(agent),device=res.device)
     runner.load(str(a.ppo_checkpoint),load_cfg={'actor':True},strict=True,map_location=res.device)
     policy=runner.get_inference_policy(device=res.device); policy.eval()
-    for param in runner.alg.policy.parameters(): param.requires_grad_(False)
+    for param in runner.alg.actor.parameters(): param.requires_grad_(False)
     nav=NavigationEnv(wrapped,policy,a.action_repeat,max_steps=a.max_steps)
     dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma); replay=ReplayBuffer(a.replay_size)
     if a.resume: dqn.load(a.resume)
