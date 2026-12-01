@@ -14,7 +14,7 @@ rknn-toolkit2==2.3.2
 # onnx: the wheel asks for `onnx>=1.16.1`, which resolves to 1.22 and then dies
 # inside `load_onnx` with `AttributeError: module 'onnx' has no attribute
 # 'mapping'` -- `onnx.mapping` was removed after 1.16. Measured, not guessed.
-onnx==1.16.1
+onnx==1.22.0
 
 # torch: imported at `import rknn.api` time even though nothing here converts a
 # torch model, so it cannot be left out. Taken from PyTorch's CPU index because
