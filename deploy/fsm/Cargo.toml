@@ -29,7 +29,7 @@ wasm-bindgen = { version = "0.2", optional = true }
 # Only for the `play` host. `abi3-py310` builds one extension that every Python
 # this repository supports (3.10-3.13) can import, so the artifact does not have
 # to be rebuilt per interpreter.
-pyo3 = { version = "0.22", features = ["abi3-py310", "extension-module"], optional = true }
+pyo3 = { version = "0.29", features = ["abi3-py310", "extension-module"], optional = true }
 
 [build-dependencies]
 cc = "1"
