@@ -8,12 +8,12 @@ import torch
 # (forward m/s, lateral m/s, yaw rad/s), within the tripod command envelope.
 ACTIONS = (
     (0.0, 0.0, 0.0),
-    (0.35, 0.0, 0.0),
+    (0.5, 0.0, 0.0),
     (-0.25, 0.0, 0.0),
-    (0.0, 0.0, 0.55),
-    (0.0, 0.0, -0.55),
-    (0.25, 0.0, 0.4),
-    (0.25, 0.0, -0.4),
+    (0.0, 0.0, 0.5),
+    (0.0, 0.0, -0.5),
+    (0.25, 0.0, 0.25),
+    (0.25, 0.0, -0.25),
 )
 
 
@@ -100,11 +100,11 @@ class NavigationEnv:
         timeout = self.steps >= self.max_steps
         done = sim_done | reached | timeout
         reward = (
-            2.0 * (start_distance - distance)
-            + 0.2 * torch.cos(relative_heading)
+            1.0 * (start_distance - distance)
+            + 0.1 * torch.cos(relative_heading)
             - 0.01 * used
-            + 20.0 * reached.float()
-            - 20.0 * fell.float()
+            + 10.0 * reached.float()
+            - 5.0 * fell.float()
         )
 
         # Explicit partial resets preserve each lane's terminal state/reward and
