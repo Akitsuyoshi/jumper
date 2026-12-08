@@ -1,6 +1,8 @@
 """Double-DQN components for hierarchical Jumper navigation."""
 from __future__ import annotations
 import random
+import sys
+import types
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,8 +63,38 @@ class DoubleDQN:
         if self.updates%self.target_update==0: self.target.load_state_dict(self.online.state_dict())
         return float(loss.item())
     def save(self,path:Path,config:dict):
-        path.parent.mkdir(parents=True,exist_ok=True); torch.save({"online":self.online.state_dict(),"target":self.target.state_dict(),"optimizer":self.optimizer.state_dict(),"updates":self.updates,"config":config},path)
+        def plain(value):
+            if isinstance(value, Path):
+                return str(value)
+            if isinstance(value, dict):
+                return {key: plain(item) for key, item in value.items()}
+            if isinstance(value, (tuple, list)):
+                return type(value)(plain(item) for item in value)
+            return value
+
+        path.parent.mkdir(parents=True,exist_ok=True); torch.save({"online":self.online.state_dict(),"target":self.target.state_dict(),"optimizer":self.optimizer.state_dict(),"updates":self.updates,"config":plain(config)},path)
     def load(self,path:Path):
-        state=torch.load(path,map_location=self.device,weights_only=False); self.online.load_state_dict(state["online"])
+        # Python 3.13 pickles pathlib objects as pathlib._local.PosixPath. That
+        # internal module does not exist in Python 3.12, which is common on local
+        # training machines. Older training checkpoints include Path values in
+        # their saved CLI config, so alias those class names while unpickling.
+        alias_name = "pathlib._local"
+        added_alias = alias_name not in sys.modules
+        if added_alias:
+            import pathlib
+
+            alias = types.ModuleType(alias_name)
+            alias.__package__ = "pathlib"
+            for name in ("Path", "PosixPath", "WindowsPath", "PurePath",
+                         "PurePosixPath", "PureWindowsPath"):
+                if hasattr(pathlib, name):
+                    setattr(alias, name, getattr(pathlib, name))
+            sys.modules[alias_name] = alias
+        try:
+            state=torch.load(path,map_location=self.device,weights_only=False)
+        finally:
+            if added_alias:
+                sys.modules.pop(alias_name, None)
+        self.online.load_state_dict(state["online"])
         self.target.load_state_dict(state.get("target",state["online"])); self.optimizer.load_state_dict(state["optimizer"]); self.updates=state.get("updates",0)
         return state.get("config",{})

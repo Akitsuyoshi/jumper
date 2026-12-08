@@ -219,6 +219,12 @@ def main() -> None:
         help="stop after this many control steps. Runs until the window is closed "
         "(or forever, when headless) if not given",
     )
+    r.add_argument("--dqn-checkpoint", type=Path, default=None, metavar="PATH",
+                   help="run interactive hierarchical navigation using a trained DQN file or run directory")
+    r.add_argument("--navigation-action-repeat", type=int, default=25,
+                   help="PPO control steps per DQN decision (default: 25)")
+    r.add_argument("--navigation-goal-radius", type=float, default=0.2, metavar="M",
+                   help="distance at which the navigation target is considered reached")
     r.add_argument("--teleop", action="store_true",
                    help="open a local browser control panel for a supported velocity-command task")
     r.add_argument("--checkpoint-command-ranges", action="store_true",
@@ -375,6 +381,17 @@ def _validate_video_args(parser, args) -> None:
 
 
 def _validate_command_args(parser, args) -> None:
+    if args.dqn_checkpoint is not None:
+        if args.agent != "trained" or args.app is not None:
+            parser.error("--dqn-checkpoint requires the trained PPO agent and cannot be used with --app")
+        if args.teleop or args.command is not None or args.command_script is not None or args.checkpoint_command_ranges:
+            parser.error("--dqn-checkpoint cannot be combined with teleop or fixed/scripted commands")
+        if args.num_envs != 1:
+            parser.error("interactive navigation requires --num-envs 1")
+        if args.navigation_action_repeat < 1:
+            parser.error("--navigation-action-repeat must be positive")
+        if not math.isfinite(args.navigation_goal_radius) or args.navigation_goal_radius <= 0:
+            parser.error("--navigation-goal-radius must be finite and positive")
     if args.teleop and (args.app is not None or args.agent != "trained"):
         parser.error("--teleop requires a trained PPO checkpoint and cannot be used with --app")
     if args.teleop and (args.command is not None or args.command_script is not None):
@@ -426,6 +443,10 @@ def _run(spec, res, asset: Path | None, args) -> None:
     env_cfg = tasks.load_env_cfg(
         spec.id, asset=asset, play=True, task_args=args.task_args
     )
+    if args.dqn_checkpoint is not None:
+        if spec.id != "jumper.tripod":
+            raise SystemExit("[navigation] --dqn-checkpoint requires --task jumper.tripod")
+        env_cfg.auto_reset = False
     command_ranges = None
     if args.checkpoint_command_ranges or args.command is not None:
         from mjrl.replay import configure_velocity_replay
@@ -476,6 +497,7 @@ def _run(spec, res, asset: Path | None, args) -> None:
     video = None
     policy = None
     teleop_panel = None
+    navigation_panel = None
     try:
         wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
@@ -502,6 +524,13 @@ def _run(spec, res, asset: Path | None, args) -> None:
                 map_location=res.device,
             )
             policy = runner.get_inference_policy(device=res.device)
+            if args.dqn_checkpoint is not None:
+                policy.eval()
+                for parameter in runner.alg.actor.parameters():
+                    parameter.requires_grad_(False)
+                from mjrl.navigation.play import load_dqn
+
+                dqn = load_dqn(args.dqn_checkpoint, res.device)
         else:
             shape = env.action_space.shape
             zero = args.agent == "zero"
@@ -534,84 +563,99 @@ def _run(spec, res, asset: Path | None, args) -> None:
                 print("[measure] this scene has no entity with joints; nothing to measure")
 
         with maybe_viewer(env, args) as viewer:
-            if args.teleop:
+            if args.dqn_checkpoint is not None:
                 if viewer is None:
-                    raise SystemExit("[teleop] a live viewer is required; remove --headless")
-                from mjrl.viewer.teleop import TeleopPanel
-                from tasks.jumper.common.mdp.operator import Operator
+                    raise SystemExit("[navigation] a live viewer is required; remove --headless")
+                from mjrl.viewer.navigation import NavigationTargetPanel
+                from mjrl.navigation.play import run_navigation
 
-                operator = Operator.of_env(env)
-                if operator is None:
-                    raise SystemExit(
-                        f"[teleop] task {spec.id!r} has no connected Operator velocity command"
+                navigation_panel = NavigationTargetPanel()
+                navigation_panel.start()
+                navigation_speed = args.speed if args.speed is not None else 1.0
+                run_navigation(env, wrapped, policy, dqn, navigation_panel, viewer, args.steps,
+                               navigation_speed, action_repeat=args.navigation_action_repeat,
+                               goal_radius=args.navigation_goal_radius)
+            else:
+                if args.teleop:
+                    if viewer is None:
+                        raise SystemExit("[teleop] a live viewer is required; remove --headless")
+                    from mjrl.viewer.teleop import TeleopPanel
+                    from tasks.jumper.common.mdp.operator import Operator
+
+                    operator = Operator.of_env(env)
+                    if operator is None:
+                        raise SystemExit(
+                            f"[teleop] task {spec.id!r} has no connected Operator velocity command"
+                        )
+                    teleop_panel = TeleopPanel(operator)
+                    teleop_panel.start()
+                if args.video is not None:
+                    from mjrl.viewer.video import ReplayVideo
+
+                    video = ReplayVideo(
+                        env, args.video, fps=args.video_fps,
+                        width=args.video_width, height=args.video_height,
+                        env_index=args.video_env, camera_distance=args.video_distance,
+                        azimuth=args.video_azimuth, elevation=args.video_elevation,
+                        lookat_height=args.video_lookat_height, follow=args.video_follow,
                     )
-                teleop_panel = TeleopPanel(operator)
-                teleop_panel.start()
-            if args.video is not None:
-                from mjrl.viewer.video import ReplayVideo
+                    video.__enter__()
+                # Real time when someone is watching. `--headless` is the audit path
+                # -- a scripted run measuring something, where pacing would only make
+                # it take twenty times longer for no one's benefit -- so it is
+                # unpaced unless --speed says otherwise. Passing --speed explicitly
+                # always wins, including under --headless.
+                speed = args.speed
+                if speed is None:
+                    speed = 0.0 if viewer is None else 1.0
+                # Under --app the task's own line would print the world's command
+                # beside the speed -- the random sampler's, which nothing drives the
+                # robot with -- so only the speed, which is the robot's.
+                status = None if args.app is not None else tasks.load_play_status(spec.id)
+                from mjrl.replay import FixedCommandEvaluation
 
-                video = ReplayVideo(
-                    env, args.video, fps=args.video_fps,
-                    width=args.video_width, height=args.video_height,
-                    env_index=args.video_env, camera_distance=args.video_distance,
-                    azimuth=args.video_azimuth, elevation=args.video_elevation,
-                    lookat_height=args.video_lookat_height, follow=args.video_follow,
-                )
-                video.__enter__()
-            # Real time when someone is watching. `--headless` is the audit path
-            # -- a scripted run measuring something, where pacing would only make
-            # it take twenty times longer for no one's benefit -- so it is
-            # unpaced unless --speed says otherwise. Passing --speed explicitly
-            # always wins, including under --headless.
-            speed = args.speed
-            if speed is None:
-                speed = 0.0 if viewer is None else 1.0
-            # Under --app the task's own line would print the world's command
-            # beside the speed -- the random sampler's, which nothing drives the
-            # robot with -- so only the speed, which is the robot's.
-            status = None if args.app is not None else tasks.load_play_status(spec.id)
-            from mjrl.replay import FixedCommandEvaluation
-
-            evaluation = FixedCommandEvaluation(wrapped, args.command, command_ranges) if (
-                args.evaluation_out is not None
-            ) else None
-            completed_steps = _loop(wrapped, policy, viewer, args.steps, speed,
-                                    status or _speed_text, monitor, video, evaluation,
-                                    stop_on_done=args.stop_on_done)
-            replay_metadata = {
-                "task": spec.id, "checkpoint": str(ckpt.resolve()) if ckpt else None,
-                "physics_hz": 1.0 / env_cfg.sim.mujoco.timestep,
-                "control_hz": 1.0 / env.step_dt, "control_dt": env.step_dt,
-                "observation_noise": args.obs_noise, "control_steps": completed_steps,
-                "scene": args.scene or "task default",
-                "simulated_seconds": completed_steps * env.step_dt,
-            }
-            if evaluation is not None:
-                evaluation.write(args.evaluation_out, **replay_metadata)
-                print(f"[mjrl] fixed-command evaluation {args.evaluation_out.resolve()}")
-            if args.replay_info_out is not None:
-                import json
-
-                from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommandCfg
-
-                term = env_cfg.commands.get("twist")
-                supported = isinstance(term, UniformVelocityCommandCfg)
-                info = command_ranges or {
-                    "status": "not_requested", "source": "replay_task_config",
-                    "curriculum_level": None,
-                    "ranges": {axis: list(getattr(term.ranges, axis)) for axis in (
-                        "lin_vel_x", "lin_vel_y", "ang_vel_z"
-                    )} if supported else None,
+                evaluation = FixedCommandEvaluation(wrapped, args.command, command_ranges) if (
+                    args.evaluation_out is not None
+                ) else None
+                completed_steps = _loop(wrapped, policy, viewer, args.steps, speed,
+                                        status or _speed_text, monitor, video, evaluation,
+                                        stop_on_done=args.stop_on_done)
+                replay_metadata = {
+                    "task": spec.id, "checkpoint": str(ckpt.resolve()) if ckpt else None,
+                    "physics_hz": 1.0 / env_cfg.sim.mujoco.timestep,
+                    "control_hz": 1.0 / env.step_dt, "control_dt": env.step_dt,
+                    "observation_noise": args.obs_noise, "control_steps": completed_steps,
+                    "scene": args.scene or "task default",
+                    "simulated_seconds": completed_steps * env.step_dt,
                 }
-                args.replay_info_out.parent.mkdir(parents=True, exist_ok=True)
-                args.replay_info_out.write_text(json.dumps({
-                    "schema": "replay_info/1", **replay_metadata,
-                    "supports_velocity_command": supported, "command_ranges": info,
-                }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-                print(f"[mjrl] replay settings {args.replay_info_out.resolve()}")
+                if evaluation is not None:
+                    evaluation.write(args.evaluation_out, **replay_metadata)
+                    print(f"[mjrl] fixed-command evaluation {args.evaluation_out.resolve()}")
+                if args.replay_info_out is not None:
+                    import json
+
+                    from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommandCfg
+
+                    term = env_cfg.commands.get("twist")
+                    supported = isinstance(term, UniformVelocityCommandCfg)
+                    info = command_ranges or {
+                        "status": "not_requested", "source": "replay_task_config",
+                        "curriculum_level": None,
+                        "ranges": {axis: list(getattr(term.ranges, axis)) for axis in (
+                            "lin_vel_x", "lin_vel_y", "ang_vel_z"
+                        )} if supported else None,
+                    }
+                    args.replay_info_out.parent.mkdir(parents=True, exist_ok=True)
+                    args.replay_info_out.write_text(json.dumps({
+                        "schema": "replay_info/1", **replay_metadata,
+                        "supports_velocity_command": supported, "command_ranges": info,
+                    }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+                    print(f"[mjrl] replay settings {args.replay_info_out.resolve()}")
     finally:
         if teleop_panel is not None:
             teleop_panel.close()
+        if navigation_panel is not None:
+            navigation_panel.close()
         # Before `env.close()`: the monitor holds no simulation state, but it
         # prints where it wrote things, and a line printed after the environment
         # tears down lands under mjlab's own shutdown output.
