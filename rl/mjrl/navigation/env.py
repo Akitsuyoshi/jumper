@@ -102,10 +102,10 @@ class NavigationEnv:
         done = sim_done | reached | timeout
         heading_improvement = start_heading_error - relative_heading.abs()
         reward = (
-            2.0 * (start_distance - distance)
-            + 0.2 * heading_improvement
-            - 0.01 * used
-            + 10.0 * reached.float()
+            1.0 * (start_distance - distance)
+            + 0.1 * heading_improvement
+            - 0.003 * used
+            + 5.0 * reached.float()
             - 5.0 * fell.float()
         )
 
