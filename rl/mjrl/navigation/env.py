@@ -104,7 +104,7 @@ class NavigationEnv:
         reward = (
             1.0 * (start_distance - distance)
             + 0.1 * heading_improvement
-            - 0.003 * used
+            - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()
         )
