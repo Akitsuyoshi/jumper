@@ -100,8 +100,8 @@ class NavigationEnv:
         timeout = self.steps >= self.max_steps
         done = sim_done | reached | timeout
         reward = (
-            1.0 * (start_distance - distance) * torch.cos(relative_heading).clamp(min=0.0)
-            # + 0.1 * torch.cos(relative_heading)
+            1.0 * (start_distance - distance)
+            + 0.3 * torch.cos(relative_heading)
             - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()
