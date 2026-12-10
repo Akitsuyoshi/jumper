@@ -110,7 +110,7 @@ class NavigationEnv:
         done = sim_done | reached | timeout
         reward = (
             1.0 * (start_distance - distance)
-            + 0.1 * torch.cos(relative_heading)
+            + 0.3 * torch.cos(relative_heading)
             - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()
