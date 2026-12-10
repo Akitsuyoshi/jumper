@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train Double DQN navigation over a frozen jumper.tripod PPO policy."""
+"""Train prioritized dueling Double DQN navigation over frozen tripod PPO."""
 from __future__ import annotations
 import argparse, csv, random
 from dataclasses import asdict
@@ -19,6 +19,12 @@ def main():
     p.add_argument('--backend',choices=('auto','warp','native'),default='auto')
     p.add_argument('--device',default='auto',help='auto, cpu, cuda:0, etc.; Warp CUDA is required to simulate on GPU')
     p.add_argument('--batch-size',type=int,default=128); p.add_argument('--replay-size',type=int,default=100000)
+    p.add_argument('--per-alpha',type=float,default=.6,help='PER prioritization strength; 0 disables prioritization')
+    p.add_argument('--per-beta-start',type=float,default=.4,help='initial PER importance-sampling correction')
+    p.add_argument('--per-beta-steps',type=int,default=100000,help='low-level steps to anneal PER beta to 1')
+    p.add_argument('--per-epsilon',type=float,default=1e-5,help='small positive priority offset')
+    p.add_argument('--dueling',action=argparse.BooleanOptionalAction,default=True,
+                   help='use separate value and advantage heads (default: enabled)')
     p.add_argument('--warmup',type=int,default=1000); p.add_argument('--gamma',type=float,default=.99)
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--epsilon-start',type=float,default=1.)
     p.add_argument('--epsilon-end',type=float,default=.05); p.add_argument('--epsilon-decay-steps',type=int,default=50000)
@@ -26,6 +32,14 @@ def main():
     p.add_argument('--log-every-steps',type=int,default=100,help='print progress every N low-level PPO control steps')
     p.add_argument('--out',type=Path,default=Path('logs/navigation')); p.add_argument('--seed',type=int,default=1)
     a=p.parse_args()
+    if a.per_alpha < 0:
+        p.error('--per-alpha must be nonnegative')
+    if not 0 <= a.per_beta_start <= 1:
+        p.error('--per-beta-start must be in [0, 1]')
+    if a.per_beta_steps <= 0:
+        p.error('--per-beta-steps must be positive')
+    if a.per_epsilon <= 0:
+        p.error('--per-epsilon must be positive')
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     res=resolve(a.backend,a.device,a.num_envs,training=True); print(res.banner(),flush=True); use_backend(res)
     if res.device.startswith('cuda'):
@@ -44,14 +58,18 @@ def main():
     policy=runner.get_inference_policy(device=res.device); policy.eval()
     for param in runner.alg.actor.parameters(): param.requires_grad_(False)
     nav=NavigationEnv(wrapped,policy,a.action_repeat,max_steps=a.max_steps)
-    dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma); replay=ReplayBuffer(a.replay_size)
-    if a.resume: dqn.load(a.resume)
+    dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma,dueling=a.dueling)
+    replay=ReplayBuffer(a.replay_size,alpha=a.per_alpha,priority_epsilon=a.per_epsilon)
+    if a.resume:
+      dqn.load(a.resume)
+      print(f'[navigation] resumed {a.resume} architecture={"dueling" if dqn.dueling else "legacy"}; '
+            f'PER alpha={a.per_alpha:g} beta={a.per_beta_start:g}->{1.:g}',flush=True)
     config=vars(a).copy(); config['ppo_checkpoint']=str(a.ppo_checkpoint)
     config['observation_dim']=8; config['action_count']=7
     metrics=[]; control_steps=0; episodes_done=0; last_log_step=0
     episode_reward=torch.zeros(nav.n,device=nav.device)
     episode_success=torch.zeros(nav.n,device=nav.device,dtype=torch.bool)
-    losses=[]; obs=nav.reset()
+    losses=[]; beta=a.per_beta_start; obs=nav.reset()
     try:
       while episodes_done<a.episodes:
         eps=max(a.epsilon_end,a.epsilon_start-(a.epsilon_start-a.epsilon_end)*control_steps/a.epsilon_decay_steps)
@@ -64,7 +82,11 @@ def main():
         episode_success|=info['success']
         control_steps+=info['steps']*nav.n
         if len(replay)>=max(a.warmup,a.batch_size):
-          losses.append(dqn.learn(replay.sample(a.batch_size,dqn.device)))
+          beta=min(1.,a.per_beta_start+(1.-a.per_beta_start)*control_steps/a.per_beta_steps)
+          batch=replay.sample(a.batch_size,dqn.device,beta=beta)
+          loss,td_errors,indices=dqn.learn(batch)
+          replay.update_priorities(indices,td_errors)
+          losses.append(loss)
         done_ids=dones.nonzero(as_tuple=False).squeeze(-1)
         for lane in done_ids.tolist():
           if episodes_done>=a.episodes:
@@ -74,6 +96,7 @@ def main():
                'success':int(episode_success[lane]),
                'distance_to_target':float(info['distance'][lane]),
                'epsilon':eps,
+               'per_beta':beta,
                'loss':float(np.mean(losses)) if losses else 0.}
           metrics.append(row); episodes_done+=1
           print(' '.join(f'{k}={v:.4f}' if isinstance(v,float) else f'{k}={v}' for k,v in row.items()),flush=True)
@@ -87,7 +110,7 @@ def main():
           mean_reward=float(episode_reward.mean())
           mean_distance=float(info['distance'].mean())
           current_loss=losses[-1] if losses else float('nan')
-          print(f'[navigation] completed_episodes={episodes_done}/{a.episodes} envs={nav.n} control_steps={control_steps} mean_partial_reward={mean_reward:.3f} mean_distance={mean_distance:.3f} epsilon={eps:.3f} replay={len(replay)} loss={current_loss:.5f}',flush=True)
+          print(f'[navigation] completed_episodes={episodes_done}/{a.episodes} envs={nav.n} control_steps={control_steps} mean_partial_reward={mean_reward:.3f} mean_distance={mean_distance:.3f} epsilon={eps:.3f} per_beta={beta:.3f} replay={len(replay)} loss={current_loss:.5f}',flush=True)
           last_log_step=control_steps
         obs=next_obs
     finally: wrapped.close()
