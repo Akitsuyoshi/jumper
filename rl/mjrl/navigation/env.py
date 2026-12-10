@@ -7,13 +7,13 @@ import torch
 
 # (forward m/s, lateral m/s, yaw rad/s), within the tripod command envelope.
 ACTIONS = (
-    (0.0, 0.0, 0.0),
-    (0.5, 0.0, 0.0),
-    (-0.25, 0.0, 0.0),
-    (0.0, 0.0, 0.5),
-    (0.0, 0.0, -0.5),
-    (0.25, 0.0, 0.25),
-    (0.25, 0.0, -0.25),
+    (0.0, 0.0, 0.0),       # Stop
+    (0.25, 0.0, 0.0),      # Slow forward
+    (0.5, 0.0, 0.0),       # Fast forward
+    (0.0, 0.0, 0.5),       # Turn left
+    (0.0, 0.0, -0.5),      # Turn right
+    (0.25, 0.0, 0.25),     # Forward + left
+    (0.25, 0.0, -0.25),    # Forward + right
 )
 
 
@@ -100,8 +100,8 @@ class NavigationEnv:
         timeout = self.steps >= self.max_steps
         done = sim_done | reached | timeout
         reward = (
-            1.0 * (start_distance - distance)
-            + 0.1 * torch.cos(relative_heading)
+            1.0 * (start_distance - distance) * torch.cos(relative_heading).clamp(min=0.0)
+            # + 0.1 * torch.cos(relative_heading)
             - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()
