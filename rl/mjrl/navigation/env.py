@@ -76,7 +76,6 @@ class NavigationEnv:
         start_distance = distance.clone()
         sim_done = torch.zeros(self.n, dtype=torch.bool, device=self.device)
         used = 0
-        start_heading_error = relative_heading.abs()
 
         # Stop the shared macro-step if any lane terminates or reaches its goal.
         # This keeps terminal states available before explicitly resetting those lanes.
@@ -100,10 +99,9 @@ class NavigationEnv:
         )
         timeout = self.steps >= self.max_steps
         done = sim_done | reached | timeout
-        heading_improvement = start_heading_error - relative_heading.abs()
         reward = (
             1.0 * (start_distance - distance)
-            + 0.1 * heading_improvement
+            + 0.1 * torch.cos(relative_heading)
             - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()
