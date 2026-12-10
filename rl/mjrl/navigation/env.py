@@ -15,6 +15,15 @@ ACTIONS = (
     (0.25, 0.0, 0.25),     # Forward + left
     (0.25, 0.0, -0.25),    # Forward + right
 )
+ACTION_NAMES = (
+    "Stop",
+    "Slow forward",
+    "Fast forward",
+    "Turn left",
+    "Turn right",
+    "Forward + left",
+    "Forward + right",
+)
 
 
 class NavigationEnv:
@@ -101,7 +110,7 @@ class NavigationEnv:
         done = sim_done | reached | timeout
         reward = (
             1.0 * (start_distance - distance)
-            + 0.5 * torch.cos(relative_heading)
+            + 0.1 * torch.cos(relative_heading)
             - 0.001 * used
             + 5.0 * reached.float()
             - 5.0 * fell.float()

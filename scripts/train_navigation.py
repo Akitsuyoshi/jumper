@@ -9,7 +9,7 @@ import torch
 from mjrl.backend.resolve import resolve
 from mjrl.backend.select import use_backend
 from mjrl.navigation.dqn import DoubleDQN, ReplayBuffer
-from mjrl.navigation.env import NavigationEnv
+from mjrl.navigation.env import ACTIONS, ACTION_NAMES, NavigationEnv
 import tasks
 
 def main():
@@ -23,7 +23,7 @@ def main():
     p.add_argument('--per-beta-start',type=float,default=.4,help='initial PER importance-sampling correction')
     p.add_argument('--per-beta-steps',type=int,default=100000,help='low-level steps to anneal PER beta to 1')
     p.add_argument('--per-epsilon',type=float,default=1e-5,help='small positive priority offset')
-    p.add_argument('--dueling',action=argparse.BooleanOptionalAction,default=True,
+    p.add_argument('--dueling',action=argparse.BooleanOptionalAction,default=False,
                    help='use separate value and advantage heads (default: enabled)')
     p.add_argument('--warmup',type=int,default=1000); p.add_argument('--gamma',type=float,default=.99)
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--epsilon-start',type=float,default=1.)
@@ -66,6 +66,8 @@ def main():
             f'PER alpha={a.per_alpha:g} beta={a.per_beta_start:g}->{1.:g}',flush=True)
     config=vars(a).copy(); config['ppo_checkpoint']=str(a.ppo_checkpoint)
     config['observation_dim']=8; config['action_count']=7
+    config['action_table']=[list(command) for command in ACTIONS]
+    config['action_names']=list(ACTION_NAMES)
     metrics=[]; control_steps=0; episodes_done=0; last_log_step=0
     episode_reward=torch.zeros(nav.n,device=nav.device)
     episode_success=torch.zeros(nav.n,device=nav.device,dtype=torch.bool)

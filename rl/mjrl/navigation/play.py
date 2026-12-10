@@ -4,7 +4,7 @@ from __future__ import annotations
 import torch
 
 from mjrl.navigation.dqn import DoubleDQN
-from mjrl.navigation.env import ACTIONS
+from mjrl.navigation.env import ACTIONS, ACTION_NAMES
 from mjrl.viewer.stats import Pacer
 
 
@@ -21,7 +21,17 @@ def load_dqn(checkpoint, device):
     if not path.is_file():
         raise FileNotFoundError(f"DQN checkpoint not found: {path}")
     agent = DoubleDQN(8, len(ACTIONS), device=device)
-    agent.load(path)
+    checkpoint_config = agent.load(path)
+    saved_actions = checkpoint_config.get("action_table")
+    current_actions = [list(command) for command in ACTIONS]
+    if saved_actions is not None and saved_actions != current_actions:
+        raise ValueError(
+            "DQN checkpoint action table does not match the current navigation "
+            "action space; retrain with the current scripts/train_navigation.py"
+        )
+    if saved_actions is None:
+        print("[navigation] checkpoint has no action-table metadata; assuming its "
+              "action ordering matches the current navigation environment")
     agent.online.eval()
     agent.target.eval()
     for parameter in agent.online.parameters():
@@ -55,7 +65,6 @@ def run_navigation(env, wrapped, ppo_policy, dqn, panel, viewer, max_steps, spee
     robot = raw.scene["robot"]
     target = robot.data.root_link_pos_w[0, :2].clone() + torch.tensor([1.5, 0.0], device=device)
     action_table = torch.tensor(ACTIONS, device=device, dtype=torch.float32)
-    names = ("stop", "forward", "backward", "turn left", "turn right", "forward-left", "forward-right")
     pacer = Pacer(raw.step_dt, speed)
     decisions = 0
     steps = 0
@@ -82,7 +91,7 @@ def run_navigation(env, wrapped, ppo_policy, dqn, panel, viewer, max_steps, spee
         command = action_table[action_id].unsqueeze(0)
         decisions += 1
         panel.update_state(x=float(position[0]), y=float(position[1]), distance=float(distance),
-                           heading=float(relative), action=names[action_id], message=message)
+                           heading=float(relative), action=ACTION_NAMES[action_id], message=message)
 
         for _ in range(action_repeat):
             if viewer is not None and not viewer.is_running:
@@ -107,7 +116,7 @@ def run_navigation(env, wrapped, ppo_policy, dqn, panel, viewer, max_steps, spee
         obs, position, distance, relative = _state(raw, target)
         message = "Target reached — stopped" if float(distance) <= goal_radius else "Navigating"
         panel.update_state(x=float(position[0]), y=float(position[1]), distance=float(distance),
-                           heading=float(relative), action=names[action_id], message=message)
+                           heading=float(relative), action=ACTION_NAMES[action_id], message=message)
         if max_steps is not None and steps >= max_steps:
             print(f"\n[navigation] reached --steps {max_steps}; stopping")
             break
