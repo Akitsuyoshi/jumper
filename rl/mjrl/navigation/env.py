@@ -29,13 +29,22 @@ ACTION_NAMES = (
 class NavigationEnv:
     """Vectorized macro-step environment; each lane has its own target and action."""
 
-    def __init__(self, env, low_level_policy, action_repeat=25, goal_radius=0.2, max_steps=400):
+    def __init__(
+        self, env, low_level_policy, action_repeat=25, goal_radius=0.2, max_steps=400,
+        reward_progress_coef=1.0, reward_heading_coef=0.3,
+        reward_time_coef=0.001, reward_goal_bonus=5.0, reward_fall_penalty=5.0,
+    ):
         self.env = env
         self.raw = env.unwrapped
         self.policy = low_level_policy
         self.repeat = action_repeat
         self.goal_radius = goal_radius
         self.max_steps = max_steps
+        self.reward_progress_coef = reward_progress_coef
+        self.reward_heading_coef = reward_heading_coef
+        self.reward_time_coef = reward_time_coef
+        self.reward_goal_bonus = reward_goal_bonus
+        self.reward_fall_penalty = reward_fall_penalty
         self.device = env.device
         self.n = env.num_envs
         self.robot = self.raw.scene["robot"]
@@ -109,11 +118,11 @@ class NavigationEnv:
         timeout = self.steps >= self.max_steps
         done = sim_done | reached | timeout
         reward = (
-            1.0 * (start_distance - distance)
-            + 0.3 * torch.cos(relative_heading)
-            - 0.001 * used
-            + 5.0 * reached.float()
-            - 5.0 * fell.float()
+            self.reward_progress_coef * (start_distance - distance)
+            + self.reward_heading_coef * torch.cos(relative_heading)
+            - self.reward_time_coef * used
+            + self.reward_goal_bonus * reached.float()
+            - self.reward_fall_penalty * fell.float()
         )
 
         # Explicit partial resets preserve each lane's terminal state/reward and

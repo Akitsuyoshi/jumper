@@ -7,17 +7,13 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mjrl.navigation.env import ACTIONS, ACTION_NAMES
-
-
 _PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Jumper target</title>
-<style>body{max-width:620px;margin:24px auto;padding:0 16px;background:#111827;color:#e5e7eb;font:15px system-ui}h1{font-size:22px}section{background:#1f2937;border:1px solid #374151;border-radius:12px;padding:16px;margin:14px 0}canvas{width:100%;height:auto;background:#101827;border-radius:8px;touch-action:none}label{display:inline-block;margin:8px 10px 8px 0}input{width:100px;padding:8px;background:#111827;color:white;border:1px solid #4b5563;border-radius:6px}button{padding:9px 14px;background:#2563eb;color:white;border:0;border-radius:8px;font-weight:600}#status{color:#9ca3af;margin-top:12px}.action-list{list-style:none;padding:0;margin:10px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}.action-list li{padding:9px;background:#111827;border-radius:8px}.action-list small{display:block;color:#9ca3af;margin-top:3px}</style></head>
+<style>body{max-width:620px;margin:24px auto;padding:0 16px;background:#111827;color:#e5e7eb;font:15px system-ui}h1{font-size:22px}section{background:#1f2937;border:1px solid #374151;border-radius:12px;padding:16px;margin:14px 0}canvas{width:100%;height:auto;background:#101827;border-radius:8px;touch-action:none}label{display:inline-block;margin:8px 10px 8px 0}input{width:100px;padding:8px;background:#111827;color:white;border:1px solid #4b5563;border-radius:6px}button{padding:9px 14px;background:#2563eb;color:white;border:0;border-radius:8px;font-weight:600}#status{color:#9ca3af;margin-top:12px}</style></head>
 <body><h1>Jumper navigation target</h1><p>Click the map to choose a world X/Y target, or enter coordinates in metres.</p>
 <section><canvas id="map" width="560" height="420"></canvas><div>
 <label>X <input id="x" type="number" step="0.1"></label><label>Y <input id="y" type="number" step="0.1"></label><button id="go">Set target</button>
 </div><div id="status">Connecting…</div></section>
-<section><strong>DQN movement actions</strong><ul class="action-list">__ACTION_ROWS__</ul></section>
 <script>
 const c=document.querySelector('#map'),ctx=c.getContext('2d'),status=document.querySelector('#status');let state=null,target=null;const range=4;
 function world(px,py){const s=state||{x:0,y:0};return [s.x+(px-c.width/2)*range*2/c.width,s.y+(c.height/2-py)*range*2/c.height]}
@@ -27,17 +23,6 @@ async function refresh(){try{state=await (await fetch('/state')).json();if(!targ
 function setTarget(){const x=Number(document.querySelector('#x').value),y=Number(document.querySelector('#y').value);if(!Number.isFinite(x)||!Number.isFinite(y))return;target=[x,y];fetch('/target',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x,y})}).then(r=>{if(!r.ok)throw Error('Target rejected');refresh()}).catch(e=>status.textContent=e.message);draw()}
 c.addEventListener('pointerdown',e=>{const r=c.getBoundingClientRect(),p=world((e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height);target=p;document.querySelector('#x').value=p[0].toFixed(2);document.querySelector('#y').value=p[1].toFixed(2);setTarget()});document.querySelector('#go').onclick=setTarget;setInterval(refresh,300);refresh();
 </script></body></html>"""
-
-
-def _action_rows() -> str:
-    rows = []
-    for index, (name, command) in enumerate(zip(ACTION_NAMES, ACTIONS)):
-        vx, vy, yaw = command
-        rows.append(
-            f"<li><b>{index}: {name}</b><small>forward {vx:.2f} m/s · "
-            f"lateral {vy:.2f} m/s · yaw {yaw:+.2f} rad/s</small></li>"
-        )
-    return "".join(rows)
 
 
 class NavigationTargetPanel:
@@ -53,7 +38,7 @@ class NavigationTargetPanel:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == "/":
-                    body = _PAGE.replace("__ACTION_ROWS__", _action_rows()).encode()
+                    body = _PAGE.encode()
                     self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
                 elif self.path == "/state":

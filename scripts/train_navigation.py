@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Train prioritized dueling Double DQN navigation over frozen tripod PPO."""
+"""Train prioritized Double DQN navigation over frozen tripod PPO."""
 from __future__ import annotations
-import argparse, csv, random
+import argparse, csv, math, random
 from dataclasses import asdict
 from pathlib import Path
 import numpy as np
@@ -23,8 +23,16 @@ def main():
     p.add_argument('--per-beta-start',type=float,default=.4,help='initial PER importance-sampling correction')
     p.add_argument('--per-beta-steps',type=int,default=100000,help='low-level steps to anneal PER beta to 1')
     p.add_argument('--per-epsilon',type=float,default=1e-5,help='small positive priority offset')
-    p.add_argument('--dueling',action=argparse.BooleanOptionalAction,default=False,
-                   help='use separate value and advantage heads (default: enabled)')
+    p.add_argument('--reward-progress-coef',type=float,default=1.0,
+                   help='coefficient for distance progress reward')
+    p.add_argument('--reward-heading-coef',type=float,default=0.3,
+                   help='coefficient for cosine heading-alignment reward')
+    p.add_argument('--reward-time-coef',type=float,default=0.001,
+                   help='per-PPO-step time penalty coefficient')
+    p.add_argument('--reward-goal-bonus',type=float,default=5.0,
+                   help='bonus when the target is reached')
+    p.add_argument('--reward-fall-penalty',type=float,default=5.0,
+                   help='penalty when the robot falls')
     p.add_argument('--warmup',type=int,default=1000); p.add_argument('--gamma',type=float,default=.99)
     p.add_argument('--lr',type=float,default=3e-4); p.add_argument('--epsilon-start',type=float,default=1.)
     p.add_argument('--epsilon-end',type=float,default=.05); p.add_argument('--epsilon-decay-steps',type=int,default=50000)
@@ -40,6 +48,20 @@ def main():
         p.error('--per-beta-steps must be positive')
     if a.per_epsilon <= 0:
         p.error('--per-epsilon must be positive')
+    reward_values = {
+        'reward-progress-coef': a.reward_progress_coef,
+        'reward-heading-coef': a.reward_heading_coef,
+        'reward-time-coef': a.reward_time_coef,
+        'reward-goal-bonus': a.reward_goal_bonus,
+        'reward-fall-penalty': a.reward_fall_penalty,
+    }
+    for name, value in reward_values.items():
+        if not math.isfinite(value) or value < 0:
+            p.error(f'--{name} must be finite and nonnegative')
+    print('[navigation] reward coefficients: '
+          f'progress={a.reward_progress_coef:g} heading={a.reward_heading_coef:g} '
+          f'time={a.reward_time_coef:g} goal_bonus={a.reward_goal_bonus:g} '
+          f'fall_penalty={a.reward_fall_penalty:g}', flush=True)
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     res=resolve(a.backend,a.device,a.num_envs,training=True); print(res.banner(),flush=True); use_backend(res)
     if res.device.startswith('cuda'):
@@ -57,13 +79,20 @@ def main():
     runner.load(str(a.ppo_checkpoint),load_cfg={'actor':True},strict=True,map_location=res.device)
     policy=runner.get_inference_policy(device=res.device); policy.eval()
     for param in runner.alg.actor.parameters(): param.requires_grad_(False)
-    nav=NavigationEnv(wrapped,policy,a.action_repeat,max_steps=a.max_steps)
-    dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma,dueling=a.dueling)
+    nav=NavigationEnv(
+        wrapped, policy, a.action_repeat, max_steps=a.max_steps,
+        reward_progress_coef=a.reward_progress_coef,
+        reward_heading_coef=a.reward_heading_coef,
+        reward_time_coef=a.reward_time_coef,
+        reward_goal_bonus=a.reward_goal_bonus,
+        reward_fall_penalty=a.reward_fall_penalty,
+    )
+    dqn=DoubleDQN(8,7,device=res.device,lr=a.lr,gamma=a.gamma)
     replay=ReplayBuffer(a.replay_size,alpha=a.per_alpha,priority_epsilon=a.per_epsilon)
     if a.resume:
       dqn.load(a.resume)
-      print(f'[navigation] resumed {a.resume} architecture={"dueling" if dqn.dueling else "legacy"}; '
-            f'PER alpha={a.per_alpha:g} beta={a.per_beta_start:g}->{1.:g}',flush=True)
+      print(f'[navigation] resumed {a.resume}; PER alpha={a.per_alpha:g} '
+            f'beta={a.per_beta_start:g}->{1.:g}',flush=True)
     config=vars(a).copy(); config['ppo_checkpoint']=str(a.ppo_checkpoint)
     config['observation_dim']=8; config['action_count']=7
     config['action_table']=[list(command) for command in ACTIONS]

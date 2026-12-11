@@ -13,7 +13,7 @@ from torch import nn
 
 
 class QNetwork(nn.Module):
-    """Legacy DQN architecture retained to load existing checkpoints."""
+    """Standard fully connected Q network."""
 
     def __init__(self, obs_dim: int, n_actions: int, hidden=(256, 256)):
         super().__init__()
@@ -27,27 +27,6 @@ class QNetwork(nn.Module):
 
     def forward(self, obs):
         return self.net(obs)
-
-
-class DuelingQNetwork(nn.Module):
-    """Shared feature extractor with separate value and action-advantage heads."""
-
-    def __init__(self, obs_dim: int, n_actions: int, hidden=(256, 256)):
-        super().__init__()
-        layers = []
-        width = obs_dim
-        for size in hidden:
-            layers.extend((nn.Linear(width, size), nn.ReLU()))
-            width = size
-        self.features = nn.Sequential(*layers)
-        self.value = nn.Linear(width, 1)
-        self.advantage = nn.Linear(width, n_actions)
-
-    def forward(self, obs):
-        features = self.features(obs)
-        value = self.value(features)
-        advantage = self.advantage(features)
-        return value + advantage - advantage.mean(dim=-1, keepdim=True)
 
 
 @dataclass
@@ -158,14 +137,12 @@ class ReplayBuffer:
 
 class DoubleDQN:
     def __init__(self, obs_dim, n_actions, device="cpu", lr=3e-4, gamma=.99,
-                 target_update=1000, dueling=True):
+                 target_update=1000):
         self.device = torch.device(device)
         self.obs_dim = int(obs_dim)
         self.n_actions = int(n_actions)
-        self.dueling = bool(dueling)
-        network = DuelingQNetwork if self.dueling else QNetwork
-        self.online = network(self.obs_dim, self.n_actions).to(self.device)
-        self.target = network(self.obs_dim, self.n_actions).to(self.device)
+        self.online = QNetwork(self.obs_dim, self.n_actions).to(self.device)
+        self.target = QNetwork(self.obs_dim, self.n_actions).to(self.device)
         self.target.load_state_dict(self.online.state_dict())
         self.target.eval()
         self.optimizer = torch.optim.Adam(self.online.parameters(), lr=lr)
@@ -221,7 +198,7 @@ class DoubleDQN:
             "target": self.target.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "updates": self.updates,
-            "architecture": "dueling" if self.dueling else "legacy",
+            "architecture": "standard",
             "config": plain(config),
         }, path)
 
@@ -246,31 +223,16 @@ class DoubleDQN:
             if added_alias:
                 sys.modules.pop(alias_name, None)
 
-        requested_dueling = self.dueling
-        architecture = state.get("architecture")
-        if architecture is None:
-            architecture = "legacy" if any(key.startswith("net.") for key in state["online"]) else "dueling"
-        legacy_weights = architecture != "dueling"
-        migrate_legacy = legacy_weights and requested_dueling
-        self.dueling = not legacy_weights or migrate_legacy
-        if migrate_legacy:
-            # Preserve the old Q function exactly: make V the mean old Q value
-            # and A the old Q vector, so V + A - mean(A) equals old Q.
-            self.online = DuelingQNetwork(self.obs_dim, self.n_actions).to(self.device)
-            self.target = DuelingQNetwork(self.obs_dim, self.n_actions).to(self.device)
-            legacy_target = state.get("target", state["online"])
-            self._copy_legacy_to_dueling(state["online"], self.online)
-            self._copy_legacy_to_dueling(legacy_target, self.target)
-            print("[navigation] migrated legacy DQN weights to dueling heads; optimizer reset")
-        else:
-            network = DuelingQNetwork if self.dueling else QNetwork
-            self.online = network(self.obs_dim, self.n_actions).to(self.device)
-            self.target = network(self.obs_dim, self.n_actions).to(self.device)
-            self.online.load_state_dict(state["online"])
-            self.target.load_state_dict(state.get("target", state["online"]))
+        online_state = state["online"]
+        if not all(key in online_state for key in ("net.0.weight", "net.2.weight", "net.4.weight")):
+            raise ValueError("checkpoint does not contain the supported standard DQN network")
+        self.online = QNetwork(self.obs_dim, self.n_actions).to(self.device)
+        self.target = QNetwork(self.obs_dim, self.n_actions).to(self.device)
+        self.online.load_state_dict(online_state)
+        self.target.load_state_dict(state.get("target", online_state))
         self.target.eval()
         self.optimizer = torch.optim.Adam(self.online.parameters(), lr=3e-4)
-        if "optimizer" in state and not migrate_legacy:
+        if "optimizer" in state:
             try:
                 self.optimizer.load_state_dict(state["optimizer"])
             except (ValueError, KeyError):
@@ -279,17 +241,3 @@ class DoubleDQN:
                 pass
         self.updates = state.get("updates", 0)
         return state.get("config", {})
-
-    @staticmethod
-    def _copy_legacy_to_dueling(source, destination):
-        with torch.no_grad():
-            destination.features[0].weight.copy_(source["net.0.weight"])
-            destination.features[0].bias.copy_(source["net.0.bias"])
-            destination.features[2].weight.copy_(source["net.2.weight"])
-            destination.features[2].bias.copy_(source["net.2.bias"])
-            output_weight = source["net.4.weight"]
-            output_bias = source["net.4.bias"]
-            destination.advantage.weight.copy_(output_weight)
-            destination.advantage.bias.copy_(output_bias)
-            destination.value.weight.copy_(output_weight.mean(dim=0, keepdim=True))
-            destination.value.bias.copy_(output_bias.mean().reshape(1))
